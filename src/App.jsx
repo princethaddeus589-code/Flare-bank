@@ -1,1 +1,228 @@
+import { useEffect, useState } from "react";
+import {
+  createUserWithEmailAndPassword, signInWithEmailAndPassword,
+  onAuthStateChanged, signOut, updateProfile,
+} from "firebase/auth";
+import { doc, onSnapshot, writeBatch, collection, query, where } from "firebase/firestore";
+import { auth, db } from "./firebase.js";
 
+const naira = (n) => "₦" + Number(n || 0).toLocaleString("en-NG", { minimumFractionDigits: 2 });
+const genAccount = () => String(Math.floor(1e9 + Math.random() * 9e9));
+
+function Logo({ size = 44 }) {
+  return (
+    <div className="logo" style={{ width: size, height: size, fontSize: size * 0.55 }}>F</div>
+  );
+}
+
+function Splash() {
+  return (
+    <div className="splash">
+      <Logo size={84} />
+      <h1>Flare Bank</h1>
+      <p>Money, made simple</p>
+    </div>
+  );
+}
+
+function Auth() {
+  const [mode, setMode] = useState("login");
+  const [f, setF] = useState({ name: "", email: "", password: "" });
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+
+  async function submit(e) {
+    e.preventDefault();
+    setErr(""); setBusy(true);
+    try {
+      if (mode === "login") {
+        await signInWithEmailAndPassword(auth, f.email, f.password);
+      } else {
+        if (f.name.trim().length < 2) throw new Error("Enter your full name");
+        const cred = await createUserWithEmailAndPassword(auth, f.email, f.password);
+        await updateProfile(cred.user, { displayName: f.name.trim() });
+        const num = genAccount();
+        const b = writeBatch(db);
+        b.set(doc(db, "users", cred.user.uid), {
+          name: f.name.trim(), email: f.email, accountNumber: num, balance: 0, createdAt: Date.now(),
+        });
+        b.set(doc(db, "accounts", num), { uid: cred.user.uid });
+        await b.commit();
+      }
+    } catch (e2) {
+      setErr(e2.message.replace("Firebase: ", "").replace(/\(auth\/.*\)\.?/, "").trim() || "Something went wrong");
+    }
+    setBusy(false);
+  }
+
+  return (
+    <div className="auth">
+      <Logo size={56} />
+      <h2>{mode === "login" ? "Welcome back" : "Open your Flare account"}</h2>
+      <form onSubmit={submit}>
+        {mode === "signup" && <input placeholder="Full name" value={f.name} onChange={set("name")} required />}
+        <input type="email" placeholder="Email address" value={f.email} onChange={set("email")} required />
+        <input type="password" placeholder="Password (min 6 characters)" value={f.password} onChange={set("password")} minLength={6} required />
+        {err && <div className="err">{err}</div>}
+        <button className="btn" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}</button>
+      </form>
+      <p className="switch" onClick={() => { setErr(""); setMode(mode === "login" ? "signup" : "login"); }}>
+        {mode === "login" ? "New to Flare Bank? Create account" : "Already have an account? Sign in"}
+      </p>
+    </div>
+  );
+}
+
+const ACTIONS = [
+  { k: "transfer", i: "⇄", t: "Transfer" },
+  { k: "add", i: "＋", t: "Add money" },
+  { k: "airtime", i: "☎", t: "Airtime" },
+  { k: "data", i: "◔", t: "Data" },
+  { k: "bills", i: "▤", t: "Bills" },
+  { k: "tv", i: "▣", t: "TV" },
+  { k: "betting", i: "◈", t: "Betting" },
+  { k: "more", i: "⋯", t: "More" },
+];
+
+function Home({ p, go, toast }) {
+  const [hide, setHide] = useState(false);
+  return (
+    <>
+      <div className="hero">
+        <div className="small">Hi, {p.name.split(" ")[0]}</div>
+        <div className="small">Available balance</div>
+        <div className="bal">{hide ? "₦ ••••••" : naira(p.balance)}
+          <span className="eye" onClick={() => setHide(!hide)}>{hide ? "Show" : "Hide"}</span>
+        </div>
+        <div className="acct">Flare account · {p.accountNumber}</div>
+      </div>
+      <div className="grid">
+        {ACTIONS.map((a) => (
+          <button key={a.k} className="tile" onClick={() => (a.k === "transfer" || a.k === "add") ? go(a.k) : toast(`${a.t} needs a provider API (see README)`)}>
+            <span className="ico">{a.i}</span>{a.t}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function Transfer({ done }) {
+  const [f, setF] = useState({ accountNumber: "", amount: "", note: "" });
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  async function send(e) {
+    e.preventDefault(); setBusy(true); setMsg(null);
+    try {
+      const token = await auth.currentUser.getIdToken();
+      const r = await fetch("/api/transfer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(f),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error);
+      setMsg({ ok: true, t: "Transfer successful" });
+      setF({ accountNumber: "", amount: "", note: "" });
+      setTimeout(done, 1200);
+    } catch (e2) { setMsg({ ok: false, t: e2.message }); }
+    setBusy(false);
+  }
+  return (
+    <form className="panel" onSubmit={send}>
+      <h3>Transfer to Flare account</h3>
+      <input inputMode="numeric" placeholder="10-digit account number" value={f.accountNumber} onChange={set("accountNumber")} required />
+      <input inputMode="decimal" placeholder="Amount (₦)" value={f.amount} onChange={set("amount")} required />
+      <input placeholder="Note (optional)" value={f.note} onChange={set("note")} />
+      {msg && <div className={msg.ok ? "ok" : "err"}>{msg.t}</div>}
+      <button className="btn" disabled={busy}>{busy ? "Sending…" : "Send money"}</button>
+    </form>
+  );
+}
+
+function AddMoney({ p }) {
+  return (
+    <div className="panel">
+      <h3>Add money</h3>
+      <p className="muted">Anyone on Flare Bank can send money to your account number:</p>
+      <div className="big">{p.accountNumber}</div>
+      <p className="muted">Card and bank-transfer funding from outside Flare needs a licensed payment provider such as Paystack or Flutterwave. See the README.</p>
+    </div>
+  );
+}
+
+function History({ uid }) {
+  const [rows, setRows] = useState(null);
+  useEffect(() => onSnapshot(query(collection(db, "transactions"), where("parties", "array-contains", uid)), (s) =>
+    setRows(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)))
+  ), [uid]);
+  if (!rows) return <div className="panel muted">Loading…</div>;
+  if (!rows.length) return <div className="panel muted">No transactions yet. Send or receive money to see it here.</div>;
+  return (
+    <div className="panel">
+      <h3>Transactions</h3>
+      {rows.map((t) => {
+        const out = t.fromUid === uid;
+        return (
+          <div className="row" key={t.id}>
+            <div>
+              <b>{out ? `To ${t.toName}` : `From ${t.fromName}`}</b>
+              <div className="muted">{t.createdAt ? new Date(t.createdAt.seconds * 1000).toLocaleString() : "Just now"}{t.note ? ` · ${t.note}` : ""}</div>
+            </div>
+            <b className={out ? "neg" : "pos"}>{out ? "-" : "+"}{naira(t.amount)}</b>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Me({ p }) {
+  return (
+    <div className="panel">
+      <h3>{p.name}</h3>
+      <p className="muted">{p.email}</p>
+      <p className="muted">Account number: {p.accountNumber}</p>
+      <button className="btn dark" onClick={() => signOut(auth)}>Sign out</button>
+    </div>
+  );
+}
+
+export default function App() {
+  const [splash, setSplash] = useState(true);
+  const [user, setUser] = useState(undefined);
+  const [p, setP] = useState(null);
+  const [tab, setTab] = useState("home");
+  const [note, setNote] = useState("");
+
+  useEffect(() => { const t = setTimeout(() => setSplash(false), 2000); return () => clearTimeout(t); }, []);
+  useEffect(() => onAuthStateChanged(auth, (u) => { setUser(u); if (!u) { setP(null); setTab("home"); } }), []);
+  useEffect(() => {
+    if (!user) return;
+    return onSnapshot(doc(db, "users", user.uid), (s) => s.exists() && setP(s.data()));
+  }, [user]);
+
+  const toast = (m) => { setNote(m); setTimeout(() => setNote(""), 2600); };
+
+  if (splash || user === undefined) return <Splash />;
+  if (!user) return <Auth />;
+  if (!p) return <Splash />;
+
+  const view = { home: <Home p={p} go={setTab} toast={toast} />, transfer: <Transfer done={() => setTab("home")} />,
+    add: <AddMoney p={p} />, history: <History uid={user.uid} />, me: <Me p={p} /> }[tab];
+
+  return (
+    <div className="app">
+      <header><Logo size={32} /><b>Flare Bank</b></header>
+      <main>{view}</main>
+      {note && <div className="toast">{note}</div>}
+      <nav>
+        {[["home", "⌂", "Home"], ["transfer", "⇄", "Transfer"], ["history", "☰", "History"], ["me", "☺", "Me"]].map(([k, i, t]) => (
+          <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}><span>{i}</span>{t}</button>
+        ))}
+      </nav>
+    </div>
+  );
+}
