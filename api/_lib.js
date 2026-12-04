@@ -114,3 +114,25 @@ export async function settleBill(ref, status) {
   if (s === "success") { try { d = await fw(`/bills/${encodeURIComponent(ref)}`); } catch {} }
   await applyBill(ref, s, d);
 }
+
+// Money arriving by bank transfer into a user's virtual account number.
+export async function creditVirtual(id) {
+  const v = await fw(`/transactions/${encodeURIComponent(id)}/verify`);
+  if (v.status !== "successful" || v.currency !== "NGN") return;
+  let uid = (await db.doc(`vaccounts/${v.tx_ref}`).get()).data()?.uid;
+  if (!uid && v.customer?.email) {
+    const q = await db.collection("users").where("email", "==", v.customer.email).limit(1).get();
+    uid = q.docs[0]?.id;
+  }
+  if (!uid) return;
+  const amt = Number(v.amount);
+  await db.runTransaction(async (t) => {
+    const txRef = db.doc(`transactions/vt_${id}`);
+    if ((await t.get(txRef)).exists) return;
+    const uRef = db.doc(`users/${uid}`);
+    const u = await t.get(uRef);
+    t.update(uRef, { balance: round(u.data().balance + amt) });
+    t.set(txRef, { type: "fund", fromUid: null, toUid: uid, fromName: "Bank transfer", toName: u.data().name,
+      amount: amt, note: "Deposit to your account number", status: "success", parties: [uid], createdAt: FV.serverTimestamp() });
+  });
+}
