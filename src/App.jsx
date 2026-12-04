@@ -95,7 +95,7 @@ function Home({ p, go, toast }) {
         <div className="bal">{hide ? "₦ ••••••" : naira(p.balance)}
           <span className="eye" onClick={() => setHide(!hide)}>{hide ? "Show" : "Hide"}</span>
         </div>
-        <div className="acct">Flare account · {p.accountNumber}</div>
+        <div className="acct">{p.vaNumber ? `${p.vaBank} · ${p.vaNumber}` : `Flare account · ${p.accountNumber}`}</div>
       </div>
       <div className="grid">
         {ACTIONS.map((a) => (
@@ -186,5 +186,246 @@ function Transfer({ done }) {
       {msg && <div className={msg.ok ? "ok" : "err"}>{msg.t}</div>}
       <button className="btn" disabled={busy || (kind === "bank" && !who?.verified)}>{busy ? "Sending…" : "Send money"}</button>
     </form>
+  );
+}
+
+function AddMoney({ p }) {
+  const [amt, setAmt] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  async function pay(e) {
+    e.preventDefault(); setBusy(true); setErr("");
+    try { window.location.href = (await api("/api/fund", { amount: amt })).url; } catch (x) { setErr(x.message); setBusy(false); }
+  }
+  return (
+    <form className="panel" onSubmit={pay}>
+      <h3>Add money</h3>
+      <input inputMode="decimal" placeholder="Amount (₦)" value={amt} onChange={(e) => setAmt(e.target.value)} required />
+      {err && <div className="err">{err}</div>}
+      <button className="btn" disabled={busy}>{busy ? "Opening payment…" : "Pay with card or bank"}</button>
+      <p className="muted">Or transfer from any bank to: <b>{p.vaNumber ? `${p.vaBank} · ${p.vaNumber}` : p.accountNumber}</b></p>
+    </form>
+  );
+}
+
+const BILLS = {
+  airtime: { title: "Buy airtime", amount: true, nets: [["mtn", "MTN"], ["glo", "Glo"], ["airtel", "Airtel"], ["9mobile", "9mobile"]] },
+  data: { title: "Buy data", plans: true, nets: [["mtn", "MTN"], ["glo", "Glo"], ["airtel", "Airtel"], ["9mobile", "9mobile"]] },
+  tv: { title: "TV subscription", plans: true, verify: true, idLabel: "Smartcard / IUC number",
+    nets: [["dstv", "DStv"], ["gotv", "GOtv"], ["startimes", "Startimes"]] },
+  bills: { title: "Electricity", amount: true, verify: true, meter: true, idLabel: "Meter number",
+    nets: [["ikeja", "Ikeja"], ["eko", "Eko"], ["abuja", "Abuja"], ["kano", "Kano"], ["enugu", "Enugu"], ["portharcourt", "Port Harcourt"],
+      ["ibadan", "Ibadan"], ["kaduna", "Kaduna"], ["benin", "Benin"], ["yola", "Yola"]] },
+};
+
+function Bill({ kind, done }) {
+  const c = BILLS[kind];
+  const [f, setF] = useState({ serviceID: c.nets[0][0], type: "prepaid", variation_code: "", billersCode: "", phone: "", amount: "", pin: "" });
+  const [plans, setPlans] = useState([]);
+  const [name, setName] = useState("");
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  useEffect(() => {
+    setPlans([]); setF((x) => ({ ...x, variation_code: "" }));
+    if (c.plans) api(`/api/bills?action=variations&kind=${kind}&serviceID=${f.serviceID}`, null, "GET").then((j) => setPlans(j.plans)).catch((e) => setMsg({ ok: false, t: e.message }));
+  }, [f.serviceID]);
+  useEffect(() => {
+    setName("");
+    if (c.verify && f.serviceID !== "showmax" && f.billersCode.length >= 8) {
+      const h = setTimeout(() => api(`/api/bills?action=verify&kind=${kind}&serviceID=${f.serviceID}&billersCode=${f.billersCode}&type=${f.type}`, null, "GET")
+        .then((j) => setName(j.name)).catch(() => setName("Could not verify this number")), 500);
+      return () => clearTimeout(h);
+    }
+  }, [f.billersCode, f.serviceID, f.type]);
+  async function buy(e) {
+    e.preventDefault(); setBusy(true); setMsg(null);
+    try {
+      const j = await api("/api/bills", { kind, ...f });
+      setMsg({ ok: true, t: j.status === "pending" ? "Processing. Check History for the result." : "Purchase successful" });
+      setTimeout(done, 1800);
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    setBusy(false);
+  }
+  return (
+    <form className="panel" onSubmit={buy}>
+      <h3>{c.title}</h3>
+      <select value={f.serviceID} onChange={set("serviceID")}>{c.nets.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select>
+      {c.meter && <select value={f.type} onChange={set("type")}><option value="prepaid">Prepaid</option><option value="postpaid">Postpaid</option></select>}
+      {c.plans && (
+        <select value={f.variation_code} onChange={set("variation_code")} required>
+          <option value="">Select plan</option>
+          {plans.map((p) => <option key={p.code} value={p.code}>{p.name} · {naira(p.amount)}</option>)}
+        </select>
+      )}
+      {c.verify && <input placeholder={c.idLabel} value={f.billersCode} onChange={set("billersCode")} required />}
+      {name && <div className="ok">{name}</div>}
+      <input inputMode="numeric" maxLength={11} placeholder={c.verify ? "Your phone number" : "Recipient phone number"} value={f.phone} onChange={set("phone")} required />
+      {c.amount && <input inputMode="decimal" placeholder="Amount (₦)" value={f.amount} onChange={set("amount")} required />}
+      <input type="password" inputMode="numeric" maxLength={4} placeholder="Transaction PIN" value={f.pin} onChange={set("pin")} required />
+      {msg && <div className={msg.ok ? "ok" : "err"}>{msg.t}</div>}
+      <button className="btn" disabled={busy}>{busy ? "Processing…" : "Pay now"}</button>
+    </form>
+  );
+}
+
+function History({ uid }) {
+  const [rows, setRows] = useState(null);
+  useEffect(() => onSnapshot(query(collection(db, "transactions"), where("parties", "array-contains", uid)), (s) =>
+    setRows(s.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0)))
+  ), [uid]);
+  if (!rows) return <div className="panel muted">Loading…</div>;
+  if (!rows.length) return <div className="panel muted">No transactions yet. Send or receive money to see it here.</div>;
+  return (
+    <div className="panel">
+      <h3>Transactions</h3>
+      {rows.map((t) => {
+        const out = t.fromUid === uid;
+        return (
+          <div className="row" key={t.id}>
+            <div>
+              <b>{out ? `To ${t.toName}` : `From ${t.fromName}`}</b>
+              <div className="muted">{t.createdAt ? new Date(t.createdAt.seconds * 1000).toLocaleString() : "Just now"}{t.note ? ` · ${t.note}` : ""}{t.token ? ` · ${t.token}` : ""}{t.status && t.status !== "success" ? ` · ${t.status === "failed" ? "failed, refunded" : t.status}` : ""}</div>
+            </div>
+            <b className={out ? "neg" : "pos"}>{out ? "-" : "+"}{naira(t.amount)}</b>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function loadSmile() {
+  return new Promise((resolve, reject) => {
+    if (window.SmileIdentity) return resolve();
+    const el = document.createElement("script");
+    el.src = "https://cdn.usesmileid.com/inline/v12/js/script.min.js";
+    el.onload = resolve;
+    el.onerror = () => reject(new Error("Could not load the verification tool. Check your internet."));
+    document.head.appendChild(el);
+  });
+}
+
+function Kyc({ id, email, note, onSkip }) {
+  const [f, setF] = useState({ firstname: "", lastname: "", phone: "" });
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+
+  async function start(e) {
+    e.preventDefault(); setBusy(true); setErr(""); setSent(false);
+    try {
+      const s = await api("/api/smile-token", { idType: id, phone: f.phone });
+      await loadSmile();
+      window.SmileIdentity({
+        token: s.token,
+        product: "biometric_kyc",
+        environment: s.environment,
+        callback_url: s.callbackUrl,
+        partner_details: {
+          partner_id: s.partnerId, name: "Flare Bank", logo_url: `${location.origin}/logo.svg`,
+          policy_url: `${location.origin}/`, theme_color: "#e11d2e",
+        },
+        id_selection: { NG: [id] },
+        user_details: { given_names: f.firstname.trim(), last_name: f.lastname.trim(), email, phone_number: "+234" + f.phone.slice(1) },
+        partner_params: { ref: s.ref },
+        onResult: (r) => {
+          if (r.status === "success") setSent(true);
+          if (r.status === "failure") setErr(r.error?.message || "Verification failed. Please try again.");
+          setBusy(false);
+        },
+      });
+    } catch (x) { setErr(x.message); setBusy(false); }
+  }
+
+  return (
+    <form className="auth" onSubmit={start}>
+      <Logo size={56} />
+      <h2>Verify your {id} and face</h2>
+      <p className="muted">
+        {id === "BVN"
+          ? "You'll enter your BVN and take a quick selfie. This opens your Flare account number. We never store your BVN."
+          : "You'll enter your NIN and take a quick selfie. This raises your transfer limit."}
+      </p>
+      <input placeholder="First name (as on your ID)" value={f.firstname} onChange={set("firstname")} required />
+      <input placeholder="Last name (as on your ID)" value={f.lastname} onChange={set("lastname")} required />
+      <input inputMode="numeric" maxLength={11} placeholder="Phone number (08012345678)" value={f.phone}
+        onChange={(e) => setF({ ...f, phone: e.target.value.replace(/\D/g, "") })} required />
+      {sent && <div className="ok">Selfie received. We're checking it now, this page updates by itself in a few seconds.</div>}
+      {(err || note) && <div className="err">{err || note}</div>}
+      <button className="btn" disabled={busy || sent}>{busy ? "Opening camera…" : sent ? "Checking…" : "Start verification"}</button>
+      {onSkip && <p className="switch" onClick={onSkip}>Skip for now</p>}
+    </form>
+  );
+}
+
+function Me({ p, onVerify }) {
+  const k = p.kyc || {};
+  return (
+    <div className="panel">
+      <h3>{p.name}</h3>
+      <p className="muted">{p.email}</p>
+      <p className="muted">Account number: {p.vaNumber ? `${p.vaBank} · ${p.vaNumber}` : p.accountNumber}</p>
+      {[["BVN", "BVN + face check"], ["NIN", "NIN + face check"]].map(([id, label]) => (
+        <div className="row" key={id}>
+          <span>{label}</span>
+          {k[id.toLowerCase()]
+            ? <b className="pos">Verified</b>
+            : <button type="button" className="btn" style={{ padding: "8px 14px" }} onClick={() => onVerify(id)}>Verify</button>}
+        </div>
+      ))}
+      <button className="btn dark" onClick={() => signOut(auth)}>Sign out</button>
+    </div>
+  );
+}
+
+export default function App() {
+  const [splash, setSplash] = useState(true);
+  const [user, setUser] = useState(undefined);
+  const [p, setP] = useState(null);
+  const [tab, setTab] = useState("home");
+  const [note, setNote] = useState("");
+  const [skip, setSkip] = useState(false);
+  const [kycId, setKycId] = useState(null);
+
+  useEffect(() => { const t = setTimeout(() => setSplash(false), 2000); return () => clearTimeout(t); }, []);
+  useEffect(() => onAuthStateChanged(auth, (u) => { setUser(u); if (!u) { setP(null); setTab("home"); } }), []);
+  useEffect(() => {
+    if (!user) return;
+    return onSnapshot(doc(db, "users", user.uid), (s) => s.exists() && setP(s.data()));
+  }, [user]);
+
+  const toast = (m) => { setNote(m); setTimeout(() => setNote(""), 2600); };
+
+  useEffect(() => {
+    if (!user) return;
+    const q = new URLSearchParams(location.search);
+    const ref = q.get("status") === "cancelled" ? null : q.get("tx_ref");
+    if (ref) api("/api/verify", { reference: ref }).then(() => toast("Wallet funded")).catch((e) => toast(e.message)).finally(() => history.replaceState({}, "", "/"));
+  }, [user]);
+
+  useEffect(() => { if (kycId && p?.kyc?.[kycId.toLowerCase()]) setKycId(null); }, [p, kycId]);
+
+  if (splash || user === undefined) return <Splash />;
+  if (!user) return <Auth />;
+  if (!p) return <Splash />;
+  if (!p.hasPin) return <PinSetup />;
+  if (kycId) return <Kyc id={kycId} email={user.email} note={p.kycNote} onSkip={() => setKycId(null)} />;
+  if (!p.kyc?.bvn && !skip) return <Kyc id="BVN" email={user.email} note={p.kycNote} onSkip={() => setSkip(true)} />;
+
+  const view = { home: <Home p={p} go={setTab} toast={toast} />, transfer: <Transfer done={() => setTab("home")} />,
+    add: <AddMoney p={p} />,
+    ...Object.fromEntries(["airtime", "data", "tv", "bills"].map((k) => [k, <Bill key={k} kind={k} done={() => setTab("home")} />])), history: <History uid={user.uid} />, me: <Me p={p} onVerify={setKycId} /> }[tab];
+
+  return (
+    <div className="app">
+      <header><Logo size={32} /><b>Flare Bank</b></header>
+      <main>{view}</main>
+      {note && <div className="toast">{note}</div>}
+      <nav>
+        {[["home", "⌂", "Home"], ["transfer", "⇄", "Transfer"], ["history", "☰", "History"], ["me", "☺", "Me"]].map(([k, i, t]) => (
+          <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}><span>{i}</span>{t}</button>
+        ))}
+      </nav>
+    </div>
   );
 }
