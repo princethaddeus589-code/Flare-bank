@@ -136,3 +136,15 @@ export async function creditVirtual(id) {
       amount: amt, note: "Deposit to your account number", status: "success", parties: [uid], createdAt: FV.serverTimestamp() });
   });
 }
+// ---------- Smile ID ----------
+export const SMILE_ENV = process.env.SMILE_ENV === "production" ? "production" : "sandbox";
+export const SMILE_BASE = SMILE_ENV === "production" ? "https://api.smileidentity.com" : "https://testapi.smileidentity.com";
+export const idHash = (idType, idNumber) =>
+  crypto.createHmac("sha256", process.env.SMILE_API_KEY).update(`${idType}:${idNumber}`).digest("hex");
+
+export async function assertKyc(uid, amount) {
+  const k = (await db.doc(`users/${uid}`).get()).data()?.kyc || {};
+  if (!k.bvn) throw new Error("Verify your BVN and face in the Me tab before sending to banks");
+  if (amount > 100000 && !k.nin) throw new Error("Transfers above ₦100,000 need NIN and face verification");
+}
+
