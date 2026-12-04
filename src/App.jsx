@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   createUserWithEmailAndPassword, signInWithEmailAndPassword,
   onAuthStateChanged, signOut, updateProfile,
@@ -293,71 +293,79 @@ function History({ uid }) {
   );
 }
 
-function loadSmile() {
-  return new Promise((resolve, reject) => {
-    if (window.SmileIdentity) return resolve();
-    const el = document.createElement("script");
-    el.src = "https://cdn.usesmileid.com/inline/v12/js/script.min.js";
-    el.onload = resolve;
-    el.onerror = () => reject(new Error("Could not load the verification tool. Check your internet."));
-    document.head.appendChild(el);
-  });
+function Selfie({ onShot }) {
+  const vid = useRef(null);
+  const [stream, setStream] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!navigator.mediaDevices) { setErr("Camera not available. Open the app over https."); return; }
+    let s;
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } })
+      .then((m) => { s = m; setStream(m); })
+      .catch(() => setErr("Allow camera access in your browser to take the selfie."));
+    return () => s?.getTracks().forEach((t) => t.stop());
+  }, []);
+  useEffect(() => { if (vid.current && stream) vid.current.srcObject = stream; }, [stream]);
+  function snap() {
+    const v = vid.current;
+    if (!v || !v.videoWidth) return;
+    const w = 480, h = Math.round((v.videoHeight / v.videoWidth) * w);
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    c.getContext("2d").drawImage(v, 0, 0, w, h);
+    onShot(c.toDataURL("image/jpeg", 0.85));
+  }
+  if (err) return <div className="err">{err}</div>;
+  return (
+    <>
+      <video ref={vid} className="cam" autoPlay playsInline muted />
+      <button type="button" className="btn dark" onClick={snap}>Take selfie</button>
+    </>
+  );
 }
 
-function Kyc({ id, email, note, onSkip }) {
-  const [f, setF] = useState({ firstname: "", lastname: "", phone: "" });
+function Kyc({ id, note, onSkip }) {
+  const [f, setF] = useState({ idNumber: "", phone: "" });
+  const [shot, setShot] = useState(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const [sent, setSent] = useState(false);
-  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const [ok, setOk] = useState(false);
+  const digits = (k) => (e) => setF({ ...f, [k]: e.target.value.replace(/\D/g, "") });
 
-  async function start(e) {
-    e.preventDefault(); setBusy(true); setErr(""); setSent(false);
-    try {
-      const s = await api("/api/smile-token", { idType: id, phone: f.phone });
-      await loadSmile();
-      window.SmileIdentity({
-        token: s.token,
-        product: "biometric_kyc",
-        environment: s.environment,
-        callback_url: s.callbackUrl,
-        partner_details: {
-          partner_id: s.partnerId, name: "Flare Bank", logo_url: `${location.origin}/logo.svg`,
-          policy_url: `${location.origin}/`, theme_color: "#e11d2e",
-        },
-        id_selection: { NG: [id] },
-        user_details: { given_names: f.firstname.trim(), last_name: f.lastname.trim(), email, phone_number: "+234" + f.phone.slice(1) },
-        partner_params: { ref: s.ref },
-        onResult: (r) => {
-          if (r.status === "success") setSent(true);
-          if (r.status === "failure") setErr(r.error?.message || "Verification failed. Please try again.");
-          setBusy(false);
-        },
-      });
-    } catch (x) { setErr(x.message); setBusy(false); }
+  async function verify(e) {
+    e.preventDefault();
+    if (!shot) return setErr("Take your selfie first");
+    setBusy(true); setErr("");
+    try { await api("/api/kyc-verify", { idType: id, ...f, selfie: shot }); setOk(true); }
+    catch (x) { setErr(x.message); }
+    setBusy(false);
   }
 
   return (
-    <form className="auth" onSubmit={start}>
+    <form className="auth" onSubmit={verify}>
       <Logo size={56} />
       <h2>Verify your {id} and face</h2>
       <p className="muted">
         {id === "BVN"
-          ? "You'll enter your BVN and take a quick selfie. This opens your Flare account number. We never store your BVN."
-          : "You'll enter your NIN and take a quick selfie. This raises your transfer limit."}
+          ? "Enter your BVN and take a selfie. This opens your Flare account number. We never store your BVN."
+          : "Enter your NIN and take a selfie. This raises your transfer limit."}
+        {" "}Face the camera in good light, no hat or sunglasses.
       </p>
-      <input placeholder="First name (as on your ID)" value={f.firstname} onChange={set("firstname")} required />
-      <input placeholder="Last name (as on your ID)" value={f.lastname} onChange={set("lastname")} required />
-      <input inputMode="numeric" maxLength={11} placeholder="Phone number (08012345678)" value={f.phone}
-        onChange={(e) => setF({ ...f, phone: e.target.value.replace(/\D/g, "") })} required />
-      {sent && <div className="ok">Selfie received. We're checking it now, this page updates by itself in a few seconds.</div>}
+      <input inputMode="numeric" maxLength={11} placeholder={`${id} (11 digits)`} value={f.idNumber} onChange={digits("idNumber")} required />
+      {id === "BVN" && <input inputMode="numeric" maxLength={11} placeholder="Phone number (08012345678)" value={f.phone} onChange={digits("phone")} required />}
+      {shot ? (
+        <>
+          <img className="cam" src={shot} alt="Your selfie" />
+          <p className="switch" onClick={() => setShot(null)}>Retake selfie</p>
+        </>
+      ) : <Selfie onShot={setShot} />}
+      {ok && <div className="ok">Verified! Updating your account…</div>}
       {(err || note) && <div className="err">{err || note}</div>}
-      <button className="btn" disabled={busy || sent}>{busy ? "Opening camera…" : sent ? "Checking…" : "Start verification"}</button>
+      <button className="btn" disabled={busy || ok || !shot}>{busy ? "Verifying…" : "Verify"}</button>
       {onSkip && <p className="switch" onClick={onSkip}>Skip for now</p>}
     </form>
   );
 }
-
 function Me({ p, onVerify }) {
   const k = p.kyc || {};
   return (
