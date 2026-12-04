@@ -112,7 +112,7 @@ async function api(path, body, method = "POST") {
   const token = await auth.currentUser.getIdToken();
   const r = await fetch(path, { method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: method === "GET" ? undefined : JSON.stringify(body) });
-  const j = await r.json();
+  const j = await r.json().catch(() => ({ error: `Server error (${r.status}). Check Vercel logs.` }));
   if (!r.ok) throw new Error(j.error || "Request failed");
   return j;
 }
