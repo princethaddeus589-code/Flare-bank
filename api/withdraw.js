@@ -1,6 +1,6 @@
 import crypto from "crypto";
-import { db, FV, authed, fw, checkPin, round } from "./_lib.js";
-
+import { db, FV, authed, fw, checkPin, round, assertKyc } from "./_lib.js";
+await assertKyc(uid, amt);
 const FEE = Number(process.env.WITHDRAW_FEE || 50);
 
 export default async function handler(req, res) {
