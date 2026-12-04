@@ -33,3 +33,6 @@ nav button span{font-size:20px}nav button.on{color:var(--red);font-weight:700}
 .toast{position:fixed;bottom:84px;left:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:999px;font-size:13px;max-width:90%;text-align:center}
 select{padding:14px;border:1px solid var(--line);border-radius:12px;background:#fff}
 .seg{display:flex;background:var(--bg);border-radius:12px;padding:4px}.seg button{flex:1;border:0;padding:10px;border-radius:9px;background:none;font-weight:600;cursor:pointer}.seg .on{background:var(--ink);color:#fff}
+
+.cam{width:100%;aspect-ratio:1;object-fit:cover;border-radius:16px;background:#000}
+video.cam{transform:scaleX(-1)}
