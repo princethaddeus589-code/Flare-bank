@@ -99,7 +99,7 @@ function Home({ p, go, toast }) {
       </div>
       <div className="grid">
         {ACTIONS.map((a) => (
-          <button key={a.k} className="tile" onClick={() => (a.k === "transfer" || a.k === "add") ? go(a.k) : toast(`${a.t} needs a provider API (see README)`)}>
+          <button key={a.k} className="tile" onClick={() => ["transfer", "add", "airtime", "data", "tv", "bills"].includes(a.k) ? go(a.k) : toast(`${a.t} is not available yet`)}>
             <span className="ico">{a.i}</span>{a.t}
           </button>
         ))}
@@ -108,34 +108,71 @@ function Home({ p, go, toast }) {
   );
 }
 
+async function api(path, body, method = "POST") {
+  const token = await auth.currentUser.getIdToken();
+  const r = await fetch(path, { method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: method === "GET" ? undefined : JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "Request failed");
+  return j;
+}
+
+function PinSetup() {
+  const [pin, setPin] = useState(""); const [err, setErr] = useState("");
+  async function save(e) { e.preventDefault(); try { await api("/api/pin", { pin }); } catch (x) { setErr(x.message); } }
+  return (
+    <form className="auth" onSubmit={save}>
+      <Logo size={56} /><h2>Create your transaction PIN</h2>
+      <p className="muted">You'll enter this 4-digit PIN every time you send money.</p>
+      <input type="password" inputMode="numeric" maxLength={4} placeholder="4-digit PIN" value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} required />
+      {err && <div className="err">{err}</div>}
+      <button className="btn">Save PIN</button>
+    </form>
+  );
+}
+
 function Transfer({ done }) {
-  const [f, setF] = useState({ accountNumber: "", amount: "", note: "" });
+  const [kind, setKind] = useState("flare");
+  const [banks, setBanks] = useState([]);
+  const [f, setF] = useState({ bankCode: "", accountNumber: "", amount: "", note: "", pin: "" });
+  const [name, setName] = useState("");
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  useEffect(() => {
+    if (kind === "bank" && !banks.length) api("/api/banks", null, "GET").then((j) => setBanks(j.banks)).catch((e) => setMsg({ ok: false, t: e.message }));
+  }, [kind]);
+  useEffect(() => {
+    setName("");
+    if (kind === "bank" && f.accountNumber.length === 10 && f.bankCode)
+      api(`/api/resolve?bankCode=${f.bankCode}&accountNumber=${f.accountNumber}`, null, "GET").then((j) => setName(j.name)).catch(() => setName("Could not verify this account"));
+  }, [f.accountNumber, f.bankCode, kind]);
   async function send(e) {
     e.preventDefault(); setBusy(true); setMsg(null);
     try {
-      const token = await auth.currentUser.getIdToken();
-      const r = await fetch("/api/transfer", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify(f),
-      });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error);
-      setMsg({ ok: true, t: "Transfer successful" });
-      setF({ accountNumber: "", amount: "", note: "" });
-      setTimeout(done, 1200);
+      await api(kind === "flare" ? "/api/transfer" : "/api/withdraw", f);
+      setMsg({ ok: true, t: kind === "flare" ? "Transfer successful" : "Transfer submitted. It will show as successful once the bank confirms." });
+      setTimeout(done, 1800);
     } catch (e2) { setMsg({ ok: false, t: e2.message }); }
     setBusy(false);
   }
   return (
     <form className="panel" onSubmit={send}>
-      <h3>Transfer to Flare account</h3>
-      <input inputMode="numeric" placeholder="10-digit account number" value={f.accountNumber} onChange={set("accountNumber")} required />
+      <div className="seg">
+        <button type="button" className={kind === "flare" ? "on" : ""} onClick={() => setKind("flare")}>To Flare</button>
+        <button type="button" className={kind === "bank" ? "on" : ""} onClick={() => setKind("bank")}>To bank</button>
+      </div>
+      {kind === "bank" && (
+        <select value={f.bankCode} onChange={set("bankCode")} required>
+          <option value="">Select bank</option>
+          {banks.map((b) => <option key={b.code} value={b.code}>{b.name}</option>)}
+        </select>
+      )}
+      <input inputMode="numeric" maxLength={10} placeholder="10-digit account number" value={f.accountNumber} onChange={set("accountNumber")} required />
+      {name && <div className="ok">{name}</div>}
       <input inputMode="decimal" placeholder="Amount (₦)" value={f.amount} onChange={set("amount")} required />
-      <input placeholder="Note (optional)" value={f.note} onChange={set("note")} />
+      {kind === "flare" && <input placeholder="Note (optional)" value={f.note} onChange={set("note")} />}
+      <input type="password" inputMode="numeric" maxLength={4} placeholder="Transaction PIN" value={f.pin} onChange={set("pin")} required />
       {msg && <div className={msg.ok ? "ok" : "err"}>{msg.t}</div>}
       <button className="btn" disabled={busy}>{busy ? "Sending…" : "Send money"}</button>
     </form>
@@ -143,13 +180,80 @@ function Transfer({ done }) {
 }
 
 function AddMoney({ p }) {
+  const [amt, setAmt] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  async function pay(e) {
+    e.preventDefault(); setBusy(true); setErr("");
+    try { window.location.href = (await api("/api/fund", { amount: amt })).url; } catch (x) { setErr(x.message); setBusy(false); }
+  }
   return (
-    <div className="panel">
+    <form className="panel" onSubmit={pay}>
       <h3>Add money</h3>
-      <p className="muted">Anyone on Flare Bank can send money to your account number:</p>
-      <div className="big">{p.accountNumber}</div>
-      <p className="muted">Card and bank-transfer funding from outside Flare needs a licensed payment provider such as Paystack or Flutterwave. See the README.</p>
-    </div>
+      <input inputMode="decimal" placeholder="Amount (₦)" value={amt} onChange={(e) => setAmt(e.target.value)} required />
+      {err && <div className="err">{err}</div>}
+      <button className="btn" disabled={busy}>{busy ? "Opening payment…" : "Pay with card or bank"}</button>
+      <p className="muted">Or receive from other Flare users: <b>{p.accountNumber}</b></p>
+    </form>
+  );
+}
+
+const BILLS = {
+  airtime: { title: "Buy airtime", amount: true, nets: [["mtn", "MTN"], ["glo", "Glo"], ["airtel", "Airtel"], ["9mobile", "9mobile"]] },
+  data: { title: "Buy data", plans: true, nets: [["mtn", "MTN"], ["glo", "Glo"], ["airtel", "Airtel"], ["9mobile", "9mobile"]] },
+  tv: { title: "TV subscription", plans: true, verify: true, idLabel: "Smartcard / IUC number",
+    nets: [["dstv", "DStv"], ["gotv", "GOtv"], ["startimes", "Startimes"]] },
+  bills: { title: "Electricity", amount: true, verify: true, meter: true, idLabel: "Meter number",
+    nets: [["ikeja", "Ikeja"], ["eko", "Eko"], ["abuja", "Abuja"], ["kano", "Kano"], ["enugu", "Enugu"], ["portharcourt", "Port Harcourt"],
+      ["ibadan", "Ibadan"], ["kaduna", "Kaduna"], ["benin", "Benin"], ["yola", "Yola"]] },
+};
+
+function Bill({ kind, done }) {
+  const c = BILLS[kind];
+  const [f, setF] = useState({ serviceID: c.nets[0][0], type: "prepaid", variation_code: "", billersCode: "", phone: "", amount: "", pin: "" });
+  const [plans, setPlans] = useState([]);
+  const [name, setName] = useState("");
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  useEffect(() => {
+    setPlans([]); setF((x) => ({ ...x, variation_code: "" }));
+    if (c.plans) api(`/api/bills?action=variations&kind=${kind}&serviceID=${f.serviceID}`, null, "GET").then((j) => setPlans(j.plans)).catch((e) => setMsg({ ok: false, t: e.message }));
+  }, [f.serviceID]);
+  useEffect(() => {
+    setName("");
+    if (c.verify && f.serviceID !== "showmax" && f.billersCode.length >= 8) {
+      const h = setTimeout(() => api(`/api/bills?action=verify&kind=${kind}&serviceID=${f.serviceID}&billersCode=${f.billersCode}&type=${f.type}`, null, "GET")
+        .then((j) => setName(j.name)).catch(() => setName("Could not verify this number")), 500);
+      return () => clearTimeout(h);
+    }
+  }, [f.billersCode, f.serviceID, f.type]);
+  async function buy(e) {
+    e.preventDefault(); setBusy(true); setMsg(null);
+    try {
+      const j = await api("/api/bills", { kind, ...f });
+      setMsg({ ok: true, t: j.status === "pending" ? "Processing. Check History for the result." : "Purchase successful" });
+      setTimeout(done, 1800);
+    } catch (x) { setMsg({ ok: false, t: x.message }); }
+    setBusy(false);
+  }
+  return (
+    <form className="panel" onSubmit={buy}>
+      <h3>{c.title}</h3>
+      <select value={f.serviceID} onChange={set("serviceID")}>{c.nets.map(([v, n]) => <option key={v} value={v}>{n}</option>)}</select>
+      {c.meter && <select value={f.type} onChange={set("type")}><option value="prepaid">Prepaid</option><option value="postpaid">Postpaid</option></select>}
+      {c.plans && (
+        <select value={f.variation_code} onChange={set("variation_code")} required>
+          <option value="">Select plan</option>
+          {plans.map((p) => <option key={p.code} value={p.code}>{p.name} · {naira(p.amount)}</option>)}
+        </select>
+      )}
+      {c.verify && <input placeholder={c.idLabel} value={f.billersCode} onChange={set("billersCode")} required />}
+      {name && <div className="ok">{name}</div>}
+      <input inputMode="numeric" maxLength={11} placeholder={c.verify ? "Your phone number" : "Recipient phone number"} value={f.phone} onChange={set("phone")} required />
+      {c.amount && <input inputMode="decimal" placeholder="Amount (₦)" value={f.amount} onChange={set("amount")} required />}
+      <input type="password" inputMode="numeric" maxLength={4} placeholder="Transaction PIN" value={f.pin} onChange={set("pin")} required />
+      {msg && <div className={msg.ok ? "ok" : "err"}>{msg.t}</div>}
+      <button className="btn" disabled={busy}>{busy ? "Processing…" : "Pay now"}</button>
+    </form>
   );
 }
 
@@ -169,7 +273,7 @@ function History({ uid }) {
           <div className="row" key={t.id}>
             <div>
               <b>{out ? `To ${t.toName}` : `From ${t.fromName}`}</b>
-              <div className="muted">{t.createdAt ? new Date(t.createdAt.seconds * 1000).toLocaleString() : "Just now"}{t.note ? ` · ${t.note}` : ""}</div>
+              <div className="muted">{t.createdAt ? new Date(t.createdAt.seconds * 1000).toLocaleString() : "Just now"}{t.note ? ` · ${t.note}` : ""}{t.token ? ` · ${t.token}` : ""}{t.status && t.status !== "success" ? ` · ${t.status === "failed" ? "failed, refunded" : t.status}` : ""}</div>
             </div>
             <b className={out ? "neg" : "pos"}>{out ? "-" : "+"}{naira(t.amount)}</b>
           </div>
@@ -206,12 +310,21 @@ export default function App() {
 
   const toast = (m) => { setNote(m); setTimeout(() => setNote(""), 2600); };
 
+  useEffect(() => {
+    if (!user) return;
+    const q = new URLSearchParams(location.search);
+    const ref = q.get("status") === "cancelled" ? null : q.get("tx_ref");
+    if (ref) api("/api/verify", { reference: ref }).then(() => toast("Wallet funded")).catch((e) => toast(e.message)).finally(() => history.replaceState({}, "", "/"));
+  }, [user]);
+
   if (splash || user === undefined) return <Splash />;
   if (!user) return <Auth />;
   if (!p) return <Splash />;
+  if (!p.hasPin) return <PinSetup />;
 
   const view = { home: <Home p={p} go={setTab} toast={toast} />, transfer: <Transfer done={() => setTab("home")} />,
-    add: <AddMoney p={p} />, history: <History uid={user.uid} />, me: <Me p={p} /> }[tab];
+    add: <AddMoney p={p} />,
+    ...Object.fromEntries(["airtime", "data", "tv", "bills"].map((k) => [k, <Bill key={k} kind={k} done={() => setTab("home")} />])), history: <History uid={user.uid} />, me: <Me p={p} /> }[tab];
 
   return (
     <div className="app">
