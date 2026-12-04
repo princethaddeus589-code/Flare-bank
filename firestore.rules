@@ -4,12 +4,13 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if request.auth != null && request.auth.uid == uid;
       allow create: if request.auth != null && request.auth.uid == uid
-                    && request.resource.data.balance == 0;
+        && request.resource.data.balance == 0
+        && request.resource.data.keys().hasOnly(['name','email','accountNumber','balance','createdAt']);
     }
     match /accounts/{num} {
       allow create: if request.auth != null
-                    && request.resource.data.uid == request.auth.uid
-                    && !exists(/databases/$(db)/documents/accounts/$(num));
+        && request.resource.data.uid == request.auth.uid
+        && !exists(/databases/$(db)/documents/accounts/$(num));
     }
     match /transactions/{id} {
       allow read: if request.auth != null && request.auth.uid in resource.data.parties;
